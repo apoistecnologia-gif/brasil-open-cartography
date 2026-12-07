@@ -10,6 +10,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   diagnose:
+    # Draft release retrieval requires contents: write; no write API calls.
+    permissions:
+      contents: write
     if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -17,6 +20,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: 43b95616a35867267c9da445be043b9c762aad41
       - name: Recover exact draft, verify digests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,6 +67,8 @@ jobs:
           r=json.loads(pathlib.Path('routes.json').read_text())
           assert len(r)==41 and sum(v['ok'] is True for v in r)==38
           PY
+          sha256sum -c GRAPH-METADATA-SHA256SUMS
+          sha256sum -c GRAPH-PARTS-SHA256SUMS
           cat valhalla_tiles.tar.part-* > valhalla_tiles.tar
           printf '%s  %s\n' 8fc2282c07ada01944334ba97105700302a11207be95a7e2a3ed347dea8d201f valhalla_tiles.tar | sha256sum -c -
           rm -- valhalla_tiles.tar.part-*
@@ -95,8 +101,8 @@ jobs:
             sleep 2
           done
           test "$ready" = 1
-          git show 43b95616a35867267c9da445be043b9c762aad41:scripts/verify-national-graph.py > "$work/original-qa.py"
-          git show 43b95616a35867267c9da445be043b9c762aad41:scripts/municipal-samples.json > "$work/matrix.json"
+          cp scripts/verify-national-graph.py "$work/original-qa.py"
+          cp scripts/municipal-samples.json "$work/matrix.json"
           rc=0
           timeout 900 python3 -B "$work/original-qa.py" --matrix "$work/matrix.json" --output "$work/recheck.json" || rc=$?
           test "$rc" = 0 || test "$rc" = 2
