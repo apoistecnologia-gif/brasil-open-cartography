@@ -1,0 +1,35 @@
+name: Brazil open Valhalla graph - isolated build and persistence
+on:
+  push:
+    branches: [hml/brazil-graph-20261207]
+    paths: ['.github/workflows/brazil-graph.yml']
+permissions:
+  contents: read
+concurrency:
+  group: brazil-open-graph-261206
+  cancel-in-progress: false
+jobs:
+  graph:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.ref == 'refs/heads/hml/brazil-graph-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 220
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate shell and independent route samples
+        run: |
+          bash -n scripts/build-graph.sh
+          bash -n scripts/publish-graph.sh
+          python3 -B scripts/verify-national-graph.py --matrix scripts/municipal-samples.json --self-test
+      - name: Build pinned Valhalla graph on disposable public hosted runner
+        id: build
+        run: bash scripts/build-graph.sh
+      - name: Retain verified open routing tiles as split release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORK: ${{ steps.build.outputs.work }}
+        run: bash scripts/publish-graph.sh
