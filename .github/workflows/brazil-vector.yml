@@ -1,0 +1,33 @@
+name: Brazil open vector - verified persistence
+on:
+  push:
+    branches: [hml/brazil-vector-20261207]
+    paths: ['.github/workflows/brazil-vector.yml']
+permissions:
+  contents: read
+concurrency:
+  group: brazil-open-vector-261206
+  cancel-in-progress: false
+jobs:
+  vector:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.ref == 'refs/heads/hml/brazil-vector-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate local parser, schema and shell
+        run: |
+          bash -n scripts/build-vector.sh scripts/publish-vector.sh
+          python3 -B scripts/verify-national-vector.py --self-test
+      - name: Verify pinned open source and build national map
+        id: build
+        run: bash scripts/build-vector.sh
+      - name: Persist verified open data in release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORK: ${{ steps.build.outputs.work }}
+        run: bash scripts/publish-vector.sh
