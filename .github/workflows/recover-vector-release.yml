@@ -1,0 +1,23 @@
+name: Recover verified Brazil vector draft by ID
+on:
+  push:
+    branches: [hml/recover-vector-release-20261207]
+    paths: ['.github/workflows/recover-vector-release.yml']
+permissions:
+  contents: read
+jobs:
+  recover:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.ref == 'refs/heads/hml/recover-vector-release-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify all draft asset metadata and publish original release by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -B recovery/publish-vector-draft.py

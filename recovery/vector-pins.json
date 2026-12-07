@@ -1,0 +1,52 @@
+{
+  "release_id": 472705487,
+  "tag": "brasil-vector-261206-47876413754-1",
+  "run_id": "47876413754",
+  "run_attempt": "1",
+  "commit": "d717de5f7f039538968d15673c5e16d5eba39d48",
+  "archive_sha256": "aabdc55e42684e933965c90e6d78d95f7490c424aee168a658ed09b1f7e46348",
+  "archive_bytes": 2788242495,
+  "metadata_sha256": "eb542ea541dad07c62ccf06a5942b5b04b04aa06b88445598c5c6eb772de6438",
+  "assets": {
+    "brasil.pmtiles.part-00": {
+      "size": 1000000000,
+      "sha256": "fef1890352519df1978b3b70191a7810ac8272f304ddb289f982fc6b91e1d5d3"
+    },
+    "brasil.pmtiles.part-01": {
+      "size": 1000000000,
+      "sha256": "0adcbc4b247eae4f62400e95c673ab7a3476d2542bc4482cf10595b8076cf2f5"
+    },
+    "brasil.pmtiles.part-02": {
+      "size": 788242495,
+      "sha256": "6d35e982023972580ed0086fcd04c783b6e435ebf2441529b0ab23a2c910b88a"
+    },
+    "coverage-report.json": {
+      "size": 3900,
+      "sha256": "afd4b3d679dfc82d9af35bb4f3833a6cf334831ed85f2ebec5702fe6fd54f485"
+    },
+    "MAP-SHA256SUMS": {
+      "size": 81,
+      "sha256": "f412826d48d76455241a0cdefa41aa62dd3b3cedc648a2f2c00d6b41b0481118"
+    },
+    "METADATA-SHA256SUMS": {
+      "size": 490,
+      "sha256": "eb542ea541dad07c62ccf06a5942b5b04b04aa06b88445598c5c6eb772de6438"
+    },
+    "ODbL-NOTICE.md": {
+      "size": 917,
+      "sha256": "a90d03305328b0fc46a7847d156ae8b439b03498e3d8013c3f828f242cea15a4"
+    },
+    "PARTS-SHA256SUMS": {
+      "size": 267,
+      "sha256": "baa21d5932db5af9117c860739881e4ab96dc72958e61e9762be1e8e9010ff08"
+    },
+    "provenance.json": {
+      "size": 1024,
+      "sha256": "5b8da7849cfdd0fb30916a1861a26f2a2a3cf7ceebb0bb296b3a76e3b2c9e0ba"
+    },
+    "trial.yml": {
+      "size": 1607,
+      "sha256": "e8424038b85bf17d9a4062c8e5e65d84c42135553d42482858f96d41a567d66d"
+    }
+  }
+}
