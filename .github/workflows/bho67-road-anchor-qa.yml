@@ -1,0 +1,155 @@
+name: BHO67 road-anchored positive and off-network negative QA
+on:
+  push:
+    branches: [hml/diagnose-retained-graph-20261207]
+    paths: ['.github/workflows/bho67-road-anchor-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: diagnose-retained-graph-472788489
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    # Draft release retrieval requires contents: write; no write API calls.
+    permissions:
+      contents: write
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 43b95616a35867267c9da445be043b9c762aad41
+      - name: Recover exact draft, verify digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir "$RUNNER_TEMP/graph-recovery"
+          cd "$RUNNER_TEMP/graph-recovery"
+          gh api repos/apoistecnologia-gif/brasil-open-cartography/releases/472788489 > release.json
+          python3 -B - <<'PY'
+          import json,pathlib,re,shutil
+          r=json.loads(pathlib.Path('release.json').read_text())
+          assert r['id']==472788489 and r['draft'] is True
+          assert r['tag_name']=='brasil-graph-261206-47894146803-1'
+          assert r['target_commitish']=='43b95616a35867267c9da445be043b9c762aad41'
+          a=r['assets']; assert len(a)==10 and len({v['name'] for v in a})==10
+          expected={'GRAPH-SHA256SUMS','GRAPH-PARTS-SHA256SUMS','GRAPH-METADATA-SHA256SUMS','routes.json','graph-provenance.json','ODbL-NOTICE.md'}
+          parts=sorted(v['name'] for v in a if v['name'].startswith('valhalla_tiles.tar.part-'))
+          assert parts==['valhalla_tiles.tar.part-%02d'%i for i in range(4)]
+          assert {v['name'] for v in a}==expected|set(parts)
+          total=sum(v['size'] for v in a if v['name'] in parts)
+          assert 100000000<total<=8000000000 and shutil.disk_usage('.').free>total*2+5*1024**3
+          with open('assets.tsv','w') as f:
+              for v in a:
+                  assert type(v['id']) is int and v['id']>0 and v['state']=='uploaded'
+                  assert re.fullmatch('sha256:[0-9a-f]{64}',v['digest'])
+                  assert 0<v['size']<=(1000000000 if v['name'] in parts else 2*1024**2)
+                  print(v['id'],v['name'],v['size'],v['digest'][7:],sep='\t',file=f)
+          PY
+          while IFS=$'\t' read -r id name bytes digest; do
+            timeout 600 gh api -H 'Accept: application/octet-stream' "repos/apoistecnologia-gif/brasil-open-cartography/releases/assets/$id" > "$name"
+            test "$(stat -c %s "$name")" = "$bytes"
+            printf '%s  %s\n' "$digest" "$name" | sha256sum -c -
+          done < assets.tsv
+          python3 -B - <<'PY'
+          import json,pathlib
+          p=json.loads(pathlib.Path('graph-provenance.json').read_text())
+          assert p['archive_sha256']=='8fc2282c07ada01944334ba97105700302a11207be95a7e2a3ed347dea8d201f'
+          assert p['source_commit']=='43b95616a35867267c9da445be043b9c762aad41'
+          assert p['run_id']=='47894146803' and p['run_attempt']=='1'
+          assert p['qa_passed'] is False and p['route_passed']==38 and p['activation'] is False
+          r=json.loads(pathlib.Path('routes.json').read_text())
+          assert len(r)==41 and sum(v['ok'] is True for v in r)==38
+          PY
+          sha256sum -c GRAPH-METADATA-SHA256SUMS
+          sha256sum -c GRAPH-PARTS-SHA256SUMS
+          cat valhalla_tiles.tar.part-* > valhalla_tiles.tar
+          printf '%s  %s\n' 8fc2282c07ada01944334ba97105700302a11207be95a7e2a3ed347dea8d201f valhalla_tiles.tar | sha256sum -c -
+          rm -- valhalla_tiles.tar.part-*
+          chmod 0444 valhalla_tiles.tar
+          echo GRAPH_DRAFT_REASSEMBLED_NO_REBUILD
+      - name: Run original matrix plus independent source-road anchor regressions
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$RUNNER_TEMP/graph-recovery"
+          image=ghcr.io/valhalla/valhalla-scripted@sha256:71e4d1cbc96126e59d9a603da6290ccfc14e289deb2b4bd6eaca82a7655615e8
+          name="diagnose-graph-$GITHUB_RUN_ID"
+          trap 'docker logs --tail 40 "$name" 2>/dev/null || true; docker rm -f "$name" 2>/dev/null || true' EXIT
+          timeout 300 docker pull "$image"
+          docker run --rm --network none --entrypoint valhalla_build_config "$image" > "$work/config.json"
+          python3 -B - "$work/config.json" <<'PY'
+          import json,sys,pathlib
+          p=pathlib.Path(sys.argv[1]); c=json.loads(p.read_text())
+          c['mjolnir'].update(tile_extract='/graph/valhalla_tiles.tar',tile_dir='/nonexistent',tile_url='',admin='',timezone='',max_cache_size=1000000000)
+          c['httpd']['service']['listen']='tcp://*:8002'
+          p.write_text(json.dumps(c))
+          PY
+          chmod 0444 "$work/config.json"
+          chmod 0755 "$work"
+          docker run -d --name "$name" --memory=6g --memory-swap=6g --cpus=2 -p 127.0.0.1:19458:8002 --mount "type=bind,source=$work/valhalla_tiles.tar,target=/graph/valhalla_tiles.tar,readonly" --mount "type=bind,source=$work/config.json,target=/graph/config.json,readonly" --entrypoint valhalla_service "$image" /graph/config.json 2
+          ready=0
+          for i in $(seq 1 60); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:19458/status; then ready=1; break; fi
+            test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
+            sleep 2
+          done
+          test "$ready" = 1
+          cp scripts/verify-national-graph.py "$work/original-qa.py"
+          cp scripts/municipal-samples.json "$work/matrix.json"
+          rc=0
+          timeout 900 python3 -B "$work/original-qa.py" --matrix "$work/matrix.json" --output "$work/recheck.json" || rc=$?
+          test "$rc" = 0 || test "$rc" = 2
+          python3 -B - "$work" <<'PY'
+          import json,pathlib,sys,urllib.request,importlib.util
+          w=pathlib.Path(sys.argv[1])
+          spec=importlib.util.spec_from_file_location('qa',w/'original-qa.py');qa=importlib.util.module_from_spec(spec);spec.loader.exec_module(qa)
+          original=json.loads((w/'routes.json').read_text());recheck=json.loads((w/'recheck.json').read_text())
+          expected={'PI Itainópolis - Vera Mendes','AM Presidente Figueiredo - Rio Preto da Eva','PI-PE multi-stop'}
+          assert len(original)==len(recheck)==41
+          assert {r['label'] for r in original if not r['ok']}==expected
+          assert {r['label'] for r in recheck if not r['ok']}==expected
+          assert all('endpoint snap' in r['reason'] for r in recheck if not r['ok'])
+          assert [r['label'] for r in original]==[r['label'] for r in recheck]
+          # Independent nearest-segment projections from pinned PBF, BHO57 run47914717452.
+          # They are road geometry samples, NOT verified pickup locations or municipal centroids.
+          anchors={(-7.44336,-41.4687):(-7.4462296,-41.474175),
+                   (-7.59748,-41.4673):(-7.6000798,-41.4674689),
+                   (-2.02981,-60.0234):(-2.0298707,-60.0259146)}
+          assert all(qa.meters(a,b)>150 for a,b in anchors.items())
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def raw_route(pts):
+              body={'locations':[{'lat':a,'lon':b,'type':'break'} for a,b in pts],'costing':'auto','units':'kilometers','shape_format':'polyline6','language':'pt-BR'}
+              url='http://127.0.0.1:19458/route'
+              q=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+              with opener.open(q,timeout=30) as r:
+                  assert r.status==200 and r.geturl()==url
+                  data=r.read(16000001);assert len(data)<=16000000
+                  return json.loads(data)
+          pos=neg=0
+          for label,points in qa.cases(json.loads((w/'matrix.json').read_text())):
+              if label not in expected:continue
+              pts=[tuple(p) for p in points]
+              new=[anchors.get(p,p) for p in pts]
+              assert pts!=new
+              result=qa.verify(new,raw_route(new))
+              print('BHO67_ROAD_ANCHOR_POSITIVE',json.dumps({'label':label,'points':new,'result':result},ensure_ascii=False),flush=True)
+              pos+=1
+              for i,p in enumerate(pts):
+                  if p not in anchors:continue
+                  off=list(new);off[i]=p
+                  raw=raw_route(off)
+                  try:qa.verify(off,raw)
+                  except ValueError as e:assert str(e).startswith('endpoint snap'),str(e)
+                  else:raise AssertionError('off-network sample accepted')
+                  print('BHO67_OFF_NETWORK_EXPECTED_REJECTION',json.dumps({'label':label,'point_index':i,'original':p}),flush=True)
+                  neg+=1
+          assert pos==3 and neg==4
+          print('BHO67_ADDITIONAL_QA',json.dumps({'original_matrix_passed':38,'original_matrix_failed':3,'road_anchored_positive_passed':pos,'isolated_negative_passed':neg,'publication':False,'activation':False,'coverage_complete':False}),flush=True)
+          PY
