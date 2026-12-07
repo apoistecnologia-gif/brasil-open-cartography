@@ -1,0 +1,98 @@
+name: BHO57 independent OSM road proximity audit
+on:
+  push:
+    branches: [hml/diagnose-retained-graph-20261207]
+    paths: ['.github/workflows/bho57-osm-road-proximity.yml']
+permissions:
+  contents: read
+concurrency:
+  group: bho57-open-osm-road-proximity
+  cancel-in-progress: false
+jobs:
+  source-audit:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    steps:
+      - name: Install open source audit tool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends osmium-tool
+          osmium --version
+      - name: Download pinned source, extract three local road networks
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          work=$(mktemp -d "$RUNNER_TEMP/bho57.XXXXXXXX")
+          mkdir "$work/custom"
+          cd "$work"
+          url=https://download.geofabrik.de/south-america/brazil/brazil-261206.osm.pbf
+          pbf="$work/custom/brazil.osm.pbf"
+          expected=2111416979
+          deadline=$(( $(date +%s) + 4800 ))
+          for attempt in 1 2 3 4 5 6 7 8; do
+            bytes=0
+            if test -f "$pbf"; then bytes=$(stat -c %s "$pbf"); fi
+            test "$bytes" -le "$expected"
+            if test "$bytes" = "$expected"; then break; fi
+            remaining=$((deadline - $(date +%s)))
+            test "$remaining" -gt 0
+            if (( remaining > 1000 )); then remaining=1000; fi
+            test "$(df -B1 --output=avail "$work" | tail -1)" -ge $((expected - bytes + 10737418240))
+            rc=0
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 3 --connect-timeout 20 --continue-at - --max-time "$remaining" --speed-limit 32768 --speed-time 90 --max-filesize "$expected" "$url" -o "$pbf" || rc=$?
+            actual=$(stat -c %s "$pbf" 2>/dev/null || echo 0)
+            echo "SOURCE_BYTES=$actual CURL_EXIT=$rc"
+            test "$actual" -ge "$bytes" && test "$actual" -le "$expected"
+            if test "$rc" = 0 && test "$actual" = "$expected"; then break; fi
+            case "$rc" in 0|18|28|55|56) ;; *) exit "$rc";; esac
+            sleep 3
+          done
+          test "$(stat -c %s "$pbf")" = "$expected"
+          printf '%s  %s\n' 3d3c361837fa97c0eee66c1714e422176063b022e1a0fea6b1e96459e55dfe95 "$pbf" | sha256sum -c -
+          python3 -B - <<'PY'
+          import json
+          points=[('itainopolis',-7.44336,-41.4687),('vera_mendes',-7.59748,-41.4673),('presidente_figueiredo',-2.02981,-60.0234)]
+          json.dump({'extracts':[{'output':name+'.osm.pbf','bbox':[lon-.03,lat-.03,lon+.03,lat+.03]} for name,lat,lon in points]},open('extracts.json','w'))
+          PY
+          timeout 1200 osmium extract -c extracts.json --strategy complete_ways "$pbf"
+          for n in itainopolis vera_mendes presidente_figueiredo; do
+            timeout 120 osmium tags-filter "$n.osm.pbf" w/highway -o "$n-roads.osm.pbf"
+            timeout 120 osmium export "$n-roads.osm.pbf" --geometry-types=linestring --add-unique-id=type_id -o "$n.geojsonseq"
+          done
+          python3 -B - <<'PY'
+          import json,math,pathlib
+          points=[('itainopolis',-7.44336,-41.4687,888496075,682.76),('vera_mendes',-7.59748,-41.4673,514353995,289.71),('presidente_figueiredo',-2.02981,-60.0234,224249442,279.56)]
+          road_classes={'motorway','trunk','primary','secondary','tertiary','unclassified','residential','living_street','service','track','road','motorway_link','trunk_link','primary_link','secondary_link','tertiary_link'}
+          def near(coords,lat,lon):
+              scale=111195.08; sx=scale*math.cos(math.radians(lat))
+              best=None
+              for a,b in zip(coords,coords[1:]):
+                  x,y=(a[0]-lon)*sx,(a[1]-lat)*scale
+                  u,v=(b[0]-a[0])*sx,(b[1]-a[1])*scale
+                  t=max(0,min(1,-(x*u+y*v)/(u*u+v*v))) if u or v else 0
+                  qx,qy=x+t*u,y+t*v
+                  q=(math.hypot(qx,qy),lat+qy/scale,lon+qx/sx)
+                  if best is None or q<best:best=q
+              return best
+          assert abs(near([[0,0],[.001,0]],.001,.0005)[0]-111.19508)<.001
+          for name,lat,lon,way,snap in points:
+              rows=[]
+              for line in pathlib.Path(name+'.geojsonseq').open():
+                  f=json.loads(line.lstrip(chr(30)).strip())
+                  tags=f['properties']; geo=f['geometry']
+                  if geo['type']!='LineString' or not tags.get('highway'):continue
+                  q=near(geo['coordinates'],lat,lon)
+                  if q is None:continue
+                  fields={k:tags[k] for k in ('highway','name','ref','access','vehicle','motor_vehicle','motorcar','surface','service','oneway','area','motor_vehicle:conditional','access:conditional') if k in tags}
+                  plausible=tags['highway'] in road_classes and not any(tags.get(k) in ('no','private') for k in ('access','vehicle','motor_vehicle','motorcar')) and tags.get('area')!='yes'
+                  rows.append({'id':f['id'],'distance_m':round(q[0],2),'projected_lat':round(q[1],7),'projected_lon':round(q[2],7),'tags':fields,'plausible_motor_road':plausible})
+              rows.sort(key=lambda x:x['distance_m'])
+              selected=[r for r in rows if r['id']=='w'+str(way)]
+              assert len(selected)==1,'selected graph way absent in pinned extract'
+              report={'point':name,'original':[lat,lon],'valhalla_snap_m':snap,'graph_way':selected[0],'nearest_any':rows[:10],'nearest_plausible_motor_road':[r for r in rows if r['plausible_motor_road']][:10]}
+              assert report['nearest_plausible_motor_road'],'no candidate motor roads'
+              print('BHO57_SOURCE_COMPARISON',json.dumps(report,ensure_ascii=False),flush=True)
+          print('BHO57_SOURCE_AUDIT_ONLY_NO_QA_OVERRIDE_NO_PUBLICATION',flush=True)
+          PY
