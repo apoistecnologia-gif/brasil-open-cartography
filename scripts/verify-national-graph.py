@@ -78,7 +78,10 @@ if __name__=="__main__":
     if a.self_test:
         need(len(cases(json.loads(a.matrix.read_text())))==41,"matrix")
         need(abs(meters((0,0),(0,1))-111195)<5,"geometry")
-        need(decode("??A?")==[(0.,0.),(0.000001,0.)],"polyline6")
+        need(decode("~bidP~~khkAA?")==[(-9.,-40.),(-8.999999,-40.)],"polyline6")
+        try:decode("??A?")
+        except ValueError:pass
+        else:raise ValueError("out-of-country shape accepted")
         try:decode("?")
         except ValueError:pass
         else:raise ValueError("invalid shape accepted")
