@@ -41,13 +41,14 @@ def verify(points,raw):
     km=sec=0;prev=None;steps=0
     for i,l in enumerate(t["legs"]):
         shape=decode(l["shape"])
-        need(meters(shape[0],points[i])<=150 and meters(shape[-1],points[i+1])<=150,"endpoint snap")
-        if prev is not None:need(meters(prev,shape[0])<=2,"continuity")
+        start_m=meters(shape[0],points[i]);end_m=meters(shape[-1],points[i+1])
+        need(start_m<=150 and end_m<=150,f"endpoint snap leg {i}: start={start_m:.2f}m end={end_m:.2f}m")
+        if prev is not None:need(meters(prev,shape[0])<=2,f"continuity leg {i}: gap={meters(prev,shape[0]):.3f}m")
         prev=shape[-1]
         s=l["summary"];d=s["length"];duration=s["time"]
         need(finite(d) and d>0 and finite(duration) and duration>0,"distance/duration")
         geom=sum(meters(a,b) for a,b in zip(shape,shape[1:]))
-        need(geom>=1 and abs(geom-d*1000)<=max(150,geom*.1),"shape distance")
+        need(geom>=1 and abs(geom-d*1000)<=max(150,geom*.1),f"shape distance leg {i}: geometry={geom:.2f}m summary={d*1000:.2f}m")
         ms=l["maneuvers"];need(isinstance(ms,list) and len(ms)>0,"maneuvers")
         idx=-1
         for m in ms:
@@ -69,10 +70,13 @@ def main(matrix,out):
                 need(res.status==200 and res.geturl()==url,"http")
                 data=res.read(16000001);need(len(data)<=16000000,"response bound")
             row.update(verify(pts,json.loads(data)),ok=True)
-        except Exception as exc:row["error"]=type(exc).__name__
+        except Exception as exc:
+            row["error"]=type(exc).__name__
+            row["reason"]=str(exc)[:180] if isinstance(exc,ValueError) else ("HTTP "+str(exc.code) if hasattr(exc,"code") else type(exc).__name__)
         results.append(row);print(json.dumps(row,ensure_ascii=False),flush=True)
     out.write_text(json.dumps(results,ensure_ascii=False,indent=2)+"\n")
-    need(all(r["ok"] for r in results),"national route samples failed")
+    print("GRAPH_ROUTE_QA_SUMMARY",json.dumps({"passed":sum(r["ok"] for r in results),"failed":sum(not r["ok"] for r in results)}),flush=True)
+    return all(r["ok"] for r in results)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--matrix",type=pathlib.Path,required=True);p.add_argument("--output",type=pathlib.Path);p.add_argument("--self-test",action="store_true");a=p.parse_args()
     if a.self_test:
@@ -87,4 +91,5 @@ if __name__=="__main__":
         else:raise ValueError("invalid shape accepted")
         print("GRAPH_SYNTHETIC_QA_OK")
     else:
-        need(a.output is not None,"output required");main(a.matrix,a.output)
+        need(a.output is not None,"output required")
+        raise SystemExit(0 if main(a.matrix,a.output) else 2)

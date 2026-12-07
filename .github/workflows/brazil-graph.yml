@@ -1,5 +1,5 @@
 name: Brazil open Valhalla graph - isolated build and persistence
-# Synthetic polyline fixture now uses Brazilian coordinates.
+# Preserve unapproved draft on route QA failure; require all 41 tests for publish.
 on:
   push:
     branches: [hml/brazil-graph-20261207]

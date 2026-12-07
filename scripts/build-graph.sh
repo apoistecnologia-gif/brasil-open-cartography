@@ -88,7 +88,10 @@ while kill -0 "$qa" 2>/dev/null; do
   if ! reserve; then kill "$qa" 2>/dev/null || true; wait "$qa" || true; exit 1; fi
   sleep 2
 done
-wait "$qa"
+qa_rc=0
+wait "$qa" || qa_rc=$?
+test "$qa_rc" = 0 || test "$qa_rc" = 2
+export GRAPH_QA_RC="$qa_rc"
 reserve
 # Retain ONLY the indexed routing tile tar; never publish the container's
 # config, raw PBF, logs, temp databases, or unrelated files.
@@ -121,8 +124,10 @@ def h(p):
     with open(p,'rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 p=pathlib.Path('valhalla_tiles.tar')
 r=json.loads(pathlib.Path('routes.json').read_text())
-assert len(r)==41 and all(v['ok'] for v in r)
-d={'schema':1,'source_url':'https://download.geofabrik.de/south-america/brazil/brazil-261206.osm.pbf','source_bytes':2111416979,'source_sha256':'3d3c361837fa97c0eee66c1714e422176063b022e1a0fea6b1e96459e55dfe95','image':'ghcr.io/valhalla/valhalla-scripted@sha256:71e4d1cbc96126e59d9a603da6290ccfc14e289deb2b4bd6eaca82a7655615e8','archive_bytes':p.stat().st_size,'archive_sha256':h(p),'route_report_sha256':h('routes.json'),'route_samples':41,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],'license':'ODbL-1.0','activation':False}
+assert len(r)==41 and all(type(v.get('ok')) is bool for v in r)
+passed=all(v['ok'] for v in r)
+assert passed==(os.environ['GRAPH_QA_RC']=='0')
+d={'schema':1,'source_url':'https://download.geofabrik.de/south-america/brazil/brazil-261206.osm.pbf','source_bytes':2111416979,'source_sha256':'3d3c361837fa97c0eee66c1714e422176063b022e1a0fea6b1e96459e55dfe95','image':'ghcr.io/valhalla/valhalla-scripted@sha256:71e4d1cbc96126e59d9a603da6290ccfc14e289deb2b4bd6eaca82a7655615e8','archive_bytes':p.stat().st_size,'archive_sha256':h(p),'route_report_sha256':h('routes.json'),'route_samples':41,'qa_passed':passed,'route_passed':sum(v['ok'] for v in r),'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],'license':'ODbL-1.0','activation':False}
 pathlib.Path('graph-provenance.json').write_text(json.dumps(d,sort_keys=True,indent=2)+'\n')
 PY
-echo NATIONAL_GRAPH_CANDIDATE_VERIFIED_NOT_INSTALLED
+echo "GRAPH_RETAINABLE_CANDIDATE_QA_EXIT=$qa_rc NOT_INSTALLED"
