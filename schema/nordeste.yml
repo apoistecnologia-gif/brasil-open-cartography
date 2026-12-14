@@ -69,3 +69,75 @@ layers:
     - key: name
     - key: class
       tag_value: place
+- id: poi
+  features:
+  - source: osm
+    geometry: point
+    min_zoom: 14
+    include_when:
+      amenity: [pharmacy, hospital, clinic, fuel, school, university, bank, bus_station, restaurant, marketplace, police, post_office, place_of_worship]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: polygon
+    min_zoom: 14
+    include_when:
+      amenity: [pharmacy, hospital, clinic, fuel, school, university, bank, bus_station, restaurant, marketplace, police, post_office, place_of_worship]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: point
+    min_zoom: 14
+    include_when:
+      shop: [supermarket, convenience, mall, bakery, department_store, hardware, clothes, car_repair, electronics, chemist, books, hairdresser]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: polygon
+    min_zoom: 14
+    include_when:
+      shop: [supermarket, convenience, mall, bakery, department_store, hardware, clothes, car_repair, electronics, chemist, books, hairdresser]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: point
+    min_zoom: 14
+    include_when:
+      place: [square]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: polygon
+    min_zoom: 14
+    include_when:
+      place: [square]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: point
+    min_zoom: 14
+    include_when:
+      leisure: [park, sports_centre]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: polygon
+    min_zoom: 14
+    include_when:
+      leisure: [park, sports_centre]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: point
+    min_zoom: 14
+    include_when:
+      tourism: [hotel, museum, attraction]
+    attributes:
+    - key: name
+  - source: osm
+    geometry: polygon
+    min_zoom: 14
+    include_when:
+      tourism: [hotel, museum, attraction]
+    attributes:
+    - key: name

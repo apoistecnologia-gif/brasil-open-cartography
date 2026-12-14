@@ -10,9 +10,22 @@ cd "$WORK"
 sha256sum -c MAP-SHA256SUMS
 python3 -B "$GITHUB_WORKSPACE/scripts/verify-national-vector.py" --archive brasil.pmtiles > report-recheck.json
 cmp coverage-report.json report-recheck.json
-tag="brasil-vector-261206-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+tag="brasil-vector-poi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 # Draft until all open-data assets and their recorded digests have been verified.
-gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Brazil OSM vector candidate $GITHUB_RUN_ID" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md"
+release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Brazil OSM vector POI candidate $GITHUB_RUN_ID" -F draft=true -F prerelease=true -f body="$(cat "$GITHUB_WORKSPACE/RELEASE-NOTES.md")" --jq .id)
+[[ "$release_id" =~ ^[0-9]+$ ]]
+echo "BHO734_DRAFT_RELEASE_ID=$release_id"
+upload() {
+  local name="$1"
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]
+  curl --fail --silent --show-error --proto '=https' --connect-timeout 20 --max-time 900 -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' --data-binary "@$name" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$name" -o asset-response.json
+  python3 -B - "$name" <<'PY'
+import hashlib,json,pathlib,sys
+p=pathlib.Path(sys.argv[1]);a=json.loads(pathlib.Path('asset-response.json').read_text())
+with p.open('rb') as f:d=hashlib.file_digest(f,'sha256').hexdigest()
+assert a['name']==p.name and a['state']=='uploaded' and a['size']==p.stat().st_size and a['digest']=='sha256:'+d
+PY
+}
 : > PARTS-SHA256SUMS
 bytes=$(stat -c %s brasil.pmtiles)
 test "$bytes" -gt 1500000000 && test "$bytes" -le 3200000000
@@ -29,15 +42,15 @@ while (( offset < bytes )); do
   dd if=brasil.pmtiles of="$part" bs=1000000 skip=$((offset/1000000)) count=$(((length+999999)/1000000)) status=none
   test "$(stat -c %s "$part")" = "$length"
   sha256sum "$part" >> PARTS-SHA256SUMS
-  gh release upload "$tag" "$part"
+  upload "$part"
   rm -- "$part"
   offset=$((offset+length)); index=$((index+1))
 done
 cp "$GITHUB_WORKSPACE/RELEASE-NOTES.md" ODbL-NOTICE.md
 sha256sum MAP-SHA256SUMS PARTS-SHA256SUMS coverage-report.json provenance.json trial.yml ODbL-NOTICE.md > METADATA-SHA256SUMS
-gh release upload "$tag" MAP-SHA256SUMS PARTS-SHA256SUMS coverage-report.json provenance.json trial.yml ODbL-NOTICE.md METADATA-SHA256SUMS
+for name in MAP-SHA256SUMS PARTS-SHA256SUMS coverage-report.json provenance.json trial.yml ODbL-NOTICE.md METADATA-SHA256SUMS; do upload "$name"; done
 # Independently compare service-recorded asset checksums, lengths and upload state.
-gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > release.json
+gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > release.json
 python3 -B - <<'PY'
 import json,pathlib,hashlib
 r=json.loads(pathlib.Path('release.json').read_text())
@@ -56,9 +69,6 @@ total=sum(a['size'] for n,a in assets.items() if n.startswith('brasil.pmtiles.pa
 assert total==pathlib.Path('brasil.pmtiles').stat().st_size
 print('RELEASE_ASSET_DIGESTS_VERIFIED',len(assets),total)
 PY
-# Publish only OSM-derived open data, no app source, APK, keys or private data.
-gh release edit "$tag" --draft=false --prerelease --latest=false
-gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '{id,tag_name,draft,prerelease,html_url,assets:[.assets[]|{name,size,digest}]}'
-echo "VECTOR_RELEASE_TAG=$tag"
+echo "BHO734_VERIFIED_DRAFT_RELEASE_ID=$release_id"
 cat MAP-SHA256SUMS
-echo PUBLIC_OPEN_VECTOR_PERSISTED_NOT_INSTALLED
+echo VECTOR_DRAFT_PERSISTED_NOT_PUBLISHED_NOT_INSTALLED

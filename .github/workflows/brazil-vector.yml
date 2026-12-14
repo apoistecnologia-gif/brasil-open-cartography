@@ -1,4 +1,4 @@
-name: Brazil open vector - verified persistence
+name: BHO734 Brazil vector POI candidate - verified draft
 on:
   push:
     branches: [hml/brazil-vector-20261207]
@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: brazil-open-vector-261206
-  cancel-in-progress: true
+  group: brazil-open-vector-poi
+  cancel-in-progress: false
 jobs:
   vector:
     if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.ref == 'refs/heads/hml/brazil-vector-20261207'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     permissions:
       contents: write
     steps:
@@ -27,7 +27,7 @@ jobs:
       - name: Verify pinned open source and build national map
         id: build
         run: bash scripts/build-vector.sh
-      - name: Persist verified open data in release assets
+      - name: Persist verified open data in draft assets only
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

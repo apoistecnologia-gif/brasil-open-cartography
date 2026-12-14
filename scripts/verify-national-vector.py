@@ -7,7 +7,7 @@ spec=importlib.util.spec_from_file_location("pmtiles_probe",base/"pmtiles_local.
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 matrix=base/"municipal-samples.json"
 EXPECTED_SCHEMA={
-    "buildings":({},14), "green":({},12),
+    "buildings":({},14), "green":({},12), "poi":({"name":"String"},14),
     "places":({"class":"String","name":"String"},9),
     "roads":({"bridge":"String","class":"String","name":"String","tunnel":"String"},6),
     "water":({},6), "waterway":({},9),
@@ -55,7 +55,39 @@ def verify(path):
             key=uf+':'+city
             if result["15"]==0:failures.append(key)
             report[key]={'kind':kind,'road_counts':result}
-        print(json.dumps({"bounds":bounds,"archive_bytes":size,"layers":layers,"osm_attribution_verified":True,"city_samples":report,"failures":failures,"activation":False},ensure_ascii=False))
+        poi_report={}
+        original=m.layer_counts
+        def count_names(data):
+            for field,w,layer in m.protobuf(data):
+                if field!=3 or w!=2:continue
+                fields=list(m.protobuf(layer))
+                if (1,2,b'poi') not in fields:continue
+                keys=[v for k,t,v in fields if k==3 and t==2]
+                values=[v for k,t,v in fields if k==4 and t==2]
+                for k,t,feature in fields:
+                    if k!=2 or t!=2:continue
+                    props=list(m.protobuf(feature))
+                    geom=next((v for a,b,v in props if a==3),0)
+                    for a,b,tags in props:
+                        if a!=2 or b!=2:continue
+                        i=0
+                        while i<len(tags):
+                            key,i=m.varint(tags,i)
+                            val,i=m.varint(tags,i)
+                            if keys[key]!=b'name':continue
+                            for field,wire,value in m.protobuf(values[val]):
+                                if field==1 and wire==2 and value.strip():names.add(value);kinds.add(geom)
+            return original(data)
+        m.layer_counts=count_names
+        for city,lat,lon in [('Petrolina',-9.3891,-40.5031),('Juazeiro',-9.4167,-40.5033)]:
+            names=set();kinds=set()
+            x,y=m.xy(lat,lon,15)
+            for dx in range(-1,2):
+                for dy in range(-1,2):archive.get(15,x+dx,y+dy)
+            poi_report[city]={'distinct_names':len(names),'geometry':sorted(kinds)}
+            assert names and kinds=={1,3}
+        m.layer_counts=original
+        print(json.dumps({"poi_samples":poi_report,"bounds":bounds,"archive_bytes":size,"layers":layers,"osm_attribution_verified":True,"city_samples":report,"failures":failures,"activation":False},ensure_ascii=False))
         assert not failures,"missing capital or interior road samples"
 if __name__=="__main__":
     a=argparse.ArgumentParser();a.add_argument("--self-test",action="store_true");a.add_argument("--archive");args=a.parse_args()
