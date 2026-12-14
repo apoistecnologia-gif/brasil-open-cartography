@@ -9,7 +9,7 @@ jobs:
   verify:
     if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,7 +34,24 @@ jobs:
           curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 4096 "$url.md5" -o check.txt
           check=$(awk 'NR==1{print $1}' check.txt)
           [[ "$check" =~ ^[a-f0-9]{32}$ ]]
-          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 --max-filesize 850000000 "$url" -o "$pbf"
+          deadline=$(( $(date +%s) + 2100 ))
+          for attempt in 1 2 3 4 5 6; do
+            remaining=$((deadline - $(date +%s)))
+            test "$remaining" -gt 0
+            if (( remaining > 420 )); then remaining=420; fi
+            before=0
+            if test -f "$pbf"; then before=$(stat -c %s "$pbf"); fi
+            rc=0
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --connect-timeout 20 --continue-at - --max-time "$remaining" --speed-limit 16384 --speed-time 90 --max-filesize 850000000 "$url" -o "$pbf" || rc=$?
+            actual=$(stat -c %s "$pbf" 2>/dev/null || echo 0)
+            echo "BHO727_DOWNLOAD_BYTES=$actual CURL_EXIT=$rc"
+            test "$actual" -ge "$before" && test "$actual" -le 850000000
+            if test "$rc" = 0 || test "$rc" = 33; then
+              if echo "$check  $pbf" | md5sum -c --status; then break; fi
+              test "$rc" != 0 || exit 1
+            fi
+            case "$rc" in 18|28|55|56) ;; *) exit "$rc";; esac
+          done
           echo "$check  $pbf" | md5sum -c -
           sha256sum "$pbf"
           """+s[tail:]
