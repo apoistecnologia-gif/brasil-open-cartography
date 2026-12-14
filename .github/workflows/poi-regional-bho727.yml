@@ -27,6 +27,17 @@ jobs:
           assert len(s)<len(src) and 'VECTOR_BUILD_RESOURCES' in s
           s=s.replace('--bounds=-74.0,-34.0,-28.0,6.0','--bounds=-40.64,-9.54,-40.35,-9.25')
           assert '--bounds=-40.64' in s
+          head=s.index('url=https://download.geofabrik.de/')
+          tail=s.index('curl --fail',s.index('sha256sum -c -'))
+          s=s[:head]+"""url=https://download.geofabrik.de/south-america/brazil/nordeste-latest.osm.pbf
+          pbf="$work/nordeste.osm.pbf"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 4096 "$url.md5" -o check.txt
+          check=$(awk 'NR==1{print $1}' check.txt)
+          [[ "$check" =~ ^[a-f0-9]{32}$ ]]
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 --max-filesize 850000000 "$url" -o "$pbf"
+          echo "$check  $pbf" | md5sum -c -
+          sha256sum "$pbf"
+          """+s[tail:]
           Path('region.sh').write_text(s+'\nPY\n')
           PY
           cat >> schema/nordeste.yml <<'POI'
