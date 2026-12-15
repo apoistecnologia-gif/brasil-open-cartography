@@ -1,0 +1,89 @@
+name: BHO780 CNES gateway isolated QA
+on:
+  push:
+    branches: [hml/brazil-vector-20261207]
+    paths: ['.github/workflows/bho780-cnes-gateway-qa.yml']
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho780-cnes-gateway-qa]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test pinned reader and isolated HTTP candidate with synthetic data
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/cnes-readonly.py)" = 38c801824527c5997345a85845d3c7f181e26197
+          test "$(git hash-object scripts/cnes-gateway-candidate.mjs)" = e7d925ffed943168c2eca2367c29f634dcd2e76e
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          export BHO_TEST_DB="$work/cnes.sqlite"
+          python3 - <<'PY'
+          import os,sqlite3
+          with sqlite3.connect(os.environ['BHO_TEST_DB']) as db:
+              db.executescript("""CREATE TABLE places(id INTEGER PRIMARY KEY,cnes TEXT,unit TEXT,municipality TEXT,name TEXT,category TEXT,street TEXT,number TEXT,district TEXT,postcode TEXT,lat_original TEXT,lon_original TEXT,disabled_original TEXT,geometry_state TEXT,requires_more_than_e7 INTEGER);
+              CREATE VIRTUAL TABLE names USING fts5(name,content='places',content_rowid='id',tokenize='unicode61 remove_diacritics 2');
+              CREATE VIRTUAL TABLE alias_names USING fts5(alias,place_id UNINDEXED);
+              """)
+              for i,mun in enumerate(('261110','220800'),1):
+                  cnes=str(i+1000)
+                  db.execute('INSERT INTO places VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(i,cnes,mun+cnes.zfill(7),mun,'Hospital Fixture','20','Rua Teste','12','Bairro','12345678','-9.123456789','-40.123456789','','brazil_bbox_unverified',1))
+              db.execute("INSERT INTO names(names) VALUES('rebuild')")
+          PY
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile,appendFile} from 'node:fs/promises';
+          import {createHash} from 'node:crypto';
+          import {resolve} from 'node:path';
+          import {createCnesLookup,createCnesHandler} from './scripts/cnes-gateway-candidate.mjs';
+          const index=process.env.BHO_TEST_DB,script=resolve('scripts/cnes-readonly.py');
+          const digest=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
+          const cfg={index,script,indexSha256:await digest(index),scriptSha256:await digest(script)};
+          await assert.rejects(createCnesLookup({...cfg,indexSha256:'0'.repeat(64)}));
+          const real=await createCnesLookup(cfg);
+          let authCalls=0,lookupCalls=0;
+          const lookup=async (...a)=>{lookupCalls++;return real(...a)};
+          const handler=createCnesHandler({authorize:async token=>{authCalls++;return token==='a.b.c'},lookup,allowedOrigins:['https://example.invalid']});
+          const url='https://example.invalid/maps/v3/cnes/search?q=hospital&municipality=261110';
+          const send=(u=url,auth='Bearer a.b.c',extra={})=>handler(new Request(u,{headers:{authorization:auth,...extra}}));
+          assert.equal((await send(url,'')).status,401);
+          assert.equal((await send(url,'Bearer x.y.z')).status,401);
+          assert.equal(lookupCalls,0);
+          assert.equal((await send(url+'&municipality=220800')).status,400);
+          assert.equal((await send(url+'&limit=21')).status,400);
+          assert.equal((await send(url,'Bearer a.b.c',{origin:'https://denied.invalid'})).status,403);
+          assert.equal((await send(url.replace('/v3/cnes/','/v2/'))).status,404);
+          const before=authCalls,r=await send();
+          assert.equal(r.status,200);
+          assert.equal(authCalls-before,2);
+          assert.equal(r.headers.get('cache-control'),'no-store');
+          const rows=(await r.json()).rows;
+          assert.equal(rows.length,1);
+          assert.equal(rows[0].place_id,'cnes:0001001');
+          assert.equal(rows[0].cnes_original,'1001');
+          assert.equal(rows[0].latitude_original,'-9.123456789');
+          assert.equal(rows[0].number,'12');
+          assert.equal(rows[0].eligible_for_ride,false);
+          assert.equal(rows[0].municipality,'261110');
+          let count=0;
+          const revoke=createCnesHandler({authorize:async()=>++count===1,lookup:real});
+          assert.equal((await revoke(new Request(url,{headers:{authorization:'Bearer a.b.c'}}))).status,401);
+          for(const bad of [[{...rows[0],eligible_for_ride:true}],[{...rows[0],municipality:'220800'}],[rows[0],rows[0]]]){
+            const reject=createCnesHandler({authorize:async()=>true,lookup:async()=>bad});
+            assert.equal((await reject(new Request(url,{headers:{authorization:'Bearer a.b.c'}}))).status,502);
+          }
+          const outcomes=await Promise.allSettled(Array.from({length:3},()=>real({q:'hospital',municipality:'261110',limit:20})));
+          assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,2);
+          const abort=new AbortController();abort.abort();
+          await assert.rejects(real({q:'hospital',municipality:'261110',limit:20},{signal:abort.signal}));
+          assert.equal(await digest(index),cfg.indexSha256);
+          await appendFile(index,'changed');
+          await assert.rejects(real({q:'hospital',municipality:'261110',limit:20}));
+          console.log('BHO780_SYNTHETIC_AUTH_IDENTITY_DIGEST_SCOPE_CONCURRENCY_OK');
+          JS
+          echo BHO780_NO_NATIONAL_REBUILD_NO_VPS_NO_APK
