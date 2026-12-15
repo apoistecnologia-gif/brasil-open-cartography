@@ -1,4 +1,4 @@
-name: BHO773 CNES verified aliases and scoped search - isolated QA
+name: BHO777 CNES immutable reader real-data QA
 on:
   push:
     branches: [hml/brazil-vector-20261207]
@@ -10,15 +10,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   candidate:
-    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho773-cnes-qa]')
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho777-cnes-qa]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Download official public source and prepare isolated candidate
         shell: bash
         run: |
           set -euo pipefail
           umask 077
+          test "$(git hash-object scripts/cnes-readonly.py)" = 821b0667608f91c0e837117ea57a0abeef71a060
           work="$(mktemp -d "$RUNNER_TEMP/bho772.XXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           test "$(df -PB1 "$work" | awk 'NR==2{print $4}')" -gt 4294967296
@@ -195,5 +199,42 @@ jobs:
           print('BHO772_CANDIDATE_MANIFEST',json.dumps(result,sort_keys=True))
           print('BHO772_REAL_DATA_ROUNDTRIP_OK_NO_ACTIVATION')
           PY
+          python3 - "$work" "$PWD/scripts/cnes-readonly.py" <<'PY'
+          import sys,pathlib,subprocess,hashlib,json,sqlite3
+          p=pathlib.Path(sys.argv[1])/'cnes.sqlite'
+          worker=pathlib.Path(sys.argv[2])
+          def digest():
+              with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+          before=digest()
+          p.chmod(0o400)
+          with sqlite3.connect(p.as_uri()+'?mode=ro&immutable=1',uri=True) as db:
+              original=db.execute("SELECT lat_original,lon_original,number,name FROM places WHERE cnes='7297394'").fetchone()
+          assert original
+          def request(q,mun='261110',limit=20):
+              r=subprocess.run([sys.executable,'-B',str(worker),str(p)],input=json.dumps(dict(q=q,municipality=mun,limit=limit)).encode(),capture_output=True,timeout=5,check=True)
+              assert not r.stderr
+              return json.loads(r.stdout)
+          outcomes={}
+          for q in ('UPA','UPA Petrolina','UPA 24h','Unidade de Pronto Atendimento'):
+              rows=request(q)
+              assert rows and rows[0]['place_id']=='cnes:7297394'
+              item=rows[0]
+              assert (item['latitude_original'],item['longitude_original'],item['number'],item['name'])==original
+              assert item['match_evidence']=='verified_alias'
+              assert all(x['municipality']=='261110' and x['candidate'] is True and x['eligible_for_ride'] is False and x['requires_confirmation'] is True and x['territorial_verified'] is False and x['cadastral_status_verified'] is False for x in rows)
+              assert len({x['place_id'] for x in rows})==len(rows)
+              outcomes[q]=len(rows)
+          assert all(x['municipality']=='220800' and x['place_id']!='cnes:7297394' for x in request('UPA','220800'))
+          assert len(request('UPA',limit=1))==1
+          hospitals=request('hospital')
+          assert hospitals and all(x['municipality']=='261110' for x in hospitals)
+          for request_body in (dict(q='UPA',municipality='261110',limit=21),dict(q='UPA',municipality='2611101',limit=20),dict(q='UPA',municipality='261110',limit=True),dict(q='UPA',municipality='261110',limit=20,extra=True),dict(q='*',municipality='261110',limit=20)):
+              bad=subprocess.run([sys.executable,'-B',str(worker),str(p)],input=json.dumps(request_body).encode(),capture_output=True,timeout=5)
+              assert bad.returncode!=0 and not bad.stdout
+          assert digest()==before
+          assert not list(p.parent.glob('cnes.sqlite-*'))
+          print('BHO777_REAL_WORKER_QUERY_COUNTS',json.dumps(outcomes,sort_keys=True),len(hospitals))
+          print('BHO777_CNES_READONLY_IDENTITY_COORDINATE_SCOPE_GUARDS_OK')
+          PY
       - name: Record isolation boundary
-        run: echo BHO773_NO_DATA_PUBLICATION_NO_VPS_NO_APK
+        run: echo BHO777_NO_DATA_PUBLICATION_NO_VPS_NO_APK
