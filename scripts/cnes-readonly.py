@@ -15,9 +15,9 @@ from decimal import Decimal, InvalidOperation
 SOURCE = "CNES_DATASUS_V1"
 SOURCE_URL = "https://dadosabertos.saude.gov.br/dataset/cnes-cadastro-nacional-de-estabelecimentos-de-saude"
 
-def require(ok):
+def require(ok, code="cnes_contract"):
     if not ok:
-        raise ValueError("cnes_contract")
+        raise ValueError(code)
 
 def normalized(value):
     return " ".join("".join(c for c in unicodedata.normalize("NFKD",value.casefold()) if not unicodedata.combining(c)).split())
@@ -60,24 +60,30 @@ def lookup(index,request):
         """,dict(phrase=phrase,mun=mun,upa=int(upa),lim=limit)).fetchall()
         out=[]
         for r in records:
-            require(re.fullmatch(r"[0-9]{7}",r["cnes"] or "") is not None and r["municipality"]==mun)
-            require(type(r["lat_original"]) is str and type(r["lon_original"]) is str)
+            original_id=r["cnes"] or ""
+            require(re.fullmatch(r"[0-9]{1,7}",original_id) is not None and r["municipality"]==mun,"cnes_identity")
+            canonical_id=original_id.zfill(7)
+            # Numeric source encoding may omit leading zeroes. Only accept the
+            # canonical seven-digit identity if the independent unit key agrees.
+            if original_id!=canonical_id:
+                require(r["unit"]==mun+canonical_id,"cnes_unit_identity")
+            require(type(r["lat_original"]) is str and type(r["lon_original"]) is str,"cnes_coordinate_type")
             try:
                 lat,lng=Decimal(r["lat_original"].strip()),Decimal(r["lon_original"].strip())
-                require(lat.is_finite() and lng.is_finite() and -34<=lat<=6 and -74<=lng<=-28)
+                require(lat.is_finite() and lng.is_finite() and -34<=lat<=6 and -74<=lng<=-28,"cnes_coordinate_range")
             except InvalidOperation:
-                raise ValueError("cnes_contract") from None
-            require(type(r["name"]) is str and 0<len(r["name"].strip())<=300)
+                raise ValueError("cnes_coordinate_decimal") from None
+            require(type(r["name"]) is str and 0<len(r["name"].strip())<=300,"cnes_name")
             out.append({
-                "place_id":"cnes:"+r["cnes"],"source":SOURCE,"source_url":SOURCE_URL,
-                "cnes":r["cnes"],"municipality":mun,"name":r["name"],"category_code":r["category"],
+                "place_id":"cnes:"+canonical_id,"source":SOURCE,"source_url":SOURCE_URL,
+                "cnes":canonical_id,"cnes_original":original_id,"municipality":mun,"name":r["name"],"category_code":r["category"],
                 "street":r["street"],"number":r["number"],"district":r["district"],"postcode":r["postcode"],
                 "latitude_original":r["lat_original"],"longitude_original":r["lon_original"],
                 "match_evidence":"verified_alias" if r["priority"]==0 else "source_name",
                 "cadastral_status_verified":False,"territorial_verified":False,
                 "candidate":True,"eligible_for_ride":False,"requires_confirmation":True,
             })
-        require(len(out)<=limit and len({r["place_id"] for r in out})==len(out))
+        require(len(out)<=limit and len({r["place_id"] for r in out})==len(out),"cnes_duplicate_identity")
         return out
 
 def main():
@@ -92,5 +98,9 @@ def main():
 if __name__=="__main__":
     try:
         main()
-    except Exception:
+    except Exception as exc:
+        allowed={"cnes_contract","cnes_identity","cnes_unit_identity","cnes_coordinate_type","cnes_coordinate_range","cnes_coordinate_decimal","cnes_name","cnes_duplicate_identity"}
+        code=str(exc) if type(exc) is ValueError and str(exc) in allowed else type(exc).__name__
+        if not re.fullmatch(r"[A-Za-z_]+",code): code="unknown"
+        sys.stderr.write("CNES_READONLY_REJECTED:"+code+"\n")
         sys.exit(1)
