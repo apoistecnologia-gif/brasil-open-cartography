@@ -1,4 +1,4 @@
-name: BHO772 CNES precision-preserving candidate - isolated QA
+name: BHO773 CNES verified aliases and scoped search - isolated QA
 on:
   push:
     branches: [hml/brazil-vector-20261207]
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   candidate:
-    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho772-cnes-qa]')
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho773-cnes-qa]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -25,6 +25,7 @@ jobs:
           python3 -m venv "$work/venv"
           "$work/venv/bin/python" -m pip -q install --disable-pip-version-check ijson==3.3.0
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 300 --max-filesize 250000000 'https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/CNES/cnes_estabelecimentos_json.zip' -o "$work/source.zip"
+          printf '%s  %s\n' d39c461a72c43d50b13055f647a765eb05fb8c2072fdf87c824dd3d653ce923e "$work/source.zip" | sha256sum -c -
           "$work/venv/bin/python" - "$work" <<'PY'
           import sys, pathlib, zipfile, ijson, sqlite3, hashlib, json, re
           from decimal import Decimal, InvalidOperation
@@ -129,10 +130,70 @@ jobs:
           queries={}
           for q in ('UPA','"unidade de pronto atendimento"','hospital'):
               queries[q]=dict(db.execute("SELECT geometry_state,count(*) FROM names JOIN places ON places.id=names.rowid WHERE names MATCH ? AND municipality IN ('261110','2611101') GROUP BY geometry_state",(q,)).fetchall())
+          # BHO773: verified aliases, never inferred from proximity or from UPAE spelling.
+          # Official sources independently identify CNES 7297394 and the joint UPA/UPAE service.
+          import unicodedata
+          def normalized(s):
+              return ' '.join(''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c)).split())
+          place=db.execute("SELECT id,cnes,municipality,name,category,disabled_original,geometry_state FROM places WHERE cnes='7297394'").fetchone()
+          need(place is not None and place[2] in ('261110','2611101') and 'upae' in normalized(place[3] or '') and 'petrolina' in normalized(place[3] or ''),'BHO773_VERIFIED_IDENTITY_MISMATCH')
+          need(place[6]=='brazil_bbox_unverified','BHO773_ALIAS_POSITION_UNAVAILABLE')
+          db.execute('CREATE TABLE verified_aliases(place_id INTEGER NOT NULL REFERENCES places(id), alias TEXT NOT NULL, identity_source TEXT NOT NULL, alias_source TEXT NOT NULL, PRIMARY KEY(place_id,alias)) WITHOUT ROWID')
+          identity_source='https://cnes2.datasus.gov.br/Mod_Conjunto.asp?VCo_Unidade=2611107297394'
+          alias_source='https://portal.saude.pe.gov.br/upas-oss/upa-petrolina/'
+          db.executemany('INSERT INTO verified_aliases VALUES(?,?,?,?)',[(place[0],alias,identity_source,alias_source) for alias in ('UPA','UPA Petrolina','UPA 24h','Unidade de Pronto Atendimento')])
+          db.execute('CREATE VIRTUAL TABLE alias_names USING fts5(alias,place_id UNINDEXED,tokenize="unicode61 remove_diacritics 2")')
+          db.execute('INSERT INTO alias_names(alias,place_id) SELECT alias,place_id FROM verified_aliases')
+          # Strict municipal scope and geometry gate apply BEFORE the final cap.
+          # Codes 20/21/73 are urgent-care categories, not proof of UPA identity.
+          # Candidate remains non-operational; cadastral status and territorial validation unresolved.
+          def search_health(q,municipality,limit=20):
+              q=normalized(q)
+              need(isinstance(municipality,str) and re.fullmatch(r'[0-9]{6}',municipality) and isinstance(limit,int) and 1<=limit<=20,'BHO773_QUERY_CONTRACT')
+              tokens=re.findall(r'[a-z0-9]+',q)
+              need(0<len(tokens)<=12 and len(q)<=120,'BHO773_QUERY_CONTRACT')
+              phrase=' AND '.join('"'+t+'"' for t in tokens)
+              urgent=q in ('upa','upa 24h','unidade de pronto atendimento','pronto atendimento','pronto socorro')
+              # UNION retains identities, grouping by the actual row id only.
+              return db.execute("""
+                WITH candidates AS (
+                  SELECT p.id, 0 priority FROM alias_names a JOIN places p ON p.id=a.place_id
+                    WHERE alias_names MATCH :phrase AND p.municipality=:municipality
+                  UNION ALL
+                  SELECT p.id, 1 priority FROM names n JOIN places p ON p.id=n.rowid
+                    WHERE names MATCH :phrase AND p.municipality=:municipality
+                  UNION ALL
+                  SELECT p.id, 2 priority FROM places p
+                    WHERE :urgent AND p.municipality=:municipality
+                      AND CAST(p.category AS INTEGER) IN (20,21,73)
+                ), ranked AS (SELECT id, MIN(priority) priority FROM candidates GROUP BY id)
+                SELECT p.cnes,p.name,p.category,r.priority,p.disabled_original,p.geometry_state
+                  FROM ranked r JOIN places p ON p.id=r.id
+                  WHERE p.geometry_state='brazil_bbox_unverified'
+                  ORDER BY r.priority,p.cnes LIMIT :lim
+              """,dict(phrase=phrase,municipality=municipality,urgent=int(urgent),lim=limit)).fetchall()
+          mun=place[2][:6]
+          need(place[2]==mun,'BHO773_MUNICIPAL_CODE_REVIEW')
+          tested={}
+          for q in ('UPA','UPA Petrolina','UPA 24h','Unidade de Pronto Atendimento'):
+              found=search_health(q,mun)
+              need(found and found[0][0]=='7297394' and found[0][3]==0,'BHO773_UPA_ALIAS_RANK')
+              need(len({r[0] for r in found})==len(found),'BHO773_DEDUP')
+              tested[q]={'first_cnes':found[0][0],'first_name':found[0][1],'first_category':found[0][2],'count':len(found)}
+          need(all(r[0]!='7297394' for r in search_health('UPA','220800')),'BHO773_CROSS_CITY_LEAK')
+          # Classification-only candidates are not presented as verified UPAs.
+          status_counts=db.execute('SELECT disabled_original,count(*) FROM places GROUP BY disabled_original ORDER BY count(*) DESC LIMIT 30').fetchall()
+          print('BHO773_PETROLINA_VERIFIED_ALIAS',json.dumps(tested,ensure_ascii=True,sort_keys=True))
+          print('BHO773_SOURCE_STATUS_DISTRIBUTION',json.dumps(status_counts,ensure_ascii=True))
+          print('BHO773_ALIAS_CADASTRAL_RAW',json.dumps({'cnes':place[1],'municipality':place[2],'category':place[4],'disabled_original':place[5],'geometry_state':place[6]}))
+          db.execute("INSERT INTO alias_names(alias_names) VALUES('integrity-check')")
+          db.commit()
+          need(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'BHO773_INTEGRITY')
+          print('BHO773_VERIFIED_ALIAS_SCOPE_RANK_DEDUP_OK_NO_ACTIVATION')
           db.close()
           result={'source_sha256':sha(p/'source.zip'),'source_bytes':(p/'source.zip').stat().st_size,'candidate_sha256':sha(p/'cnes.sqlite'),'candidate_bytes':(p/'cnes.sqlite').stat().st_size,'fields_roundtrip_sha256':src_digest.hexdigest(),'counts':dict(stats),'petrolina_name_matches_by_geometry':queries,'activation':False,'territorial_validation':False,'operational_status_validation':False}
           print('BHO772_CANDIDATE_MANIFEST',json.dumps(result,sort_keys=True))
           print('BHO772_REAL_DATA_ROUNDTRIP_OK_NO_ACTIVATION')
           PY
       - name: Record isolation boundary
-        run: echo BHO772_NO_DATA_PUBLICATION_NO_VPS_NO_APK
+        run: echo BHO773_NO_DATA_PUBLICATION_NO_VPS_NO_APK
