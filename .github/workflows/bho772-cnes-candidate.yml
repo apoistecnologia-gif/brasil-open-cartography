@@ -1,0 +1,138 @@
+name: BHO772 CNES precision-preserving candidate - isolated QA
+on:
+  push:
+    branches: [hml/brazil-vector-20261207]
+    paths: ['.github/workflows/bho772-cnes-candidate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: bho772-cnes-candidate
+  cancel-in-progress: false
+jobs:
+  candidate:
+    if: github.repository == 'apoistecnologia-gif/brasil-open-cartography' && github.event.repository.private == false && github.event.sender.id == 341550645 && github.event.forced == false && github.run_attempt == 1 && contains(github.event.head_commit.message, '[bho772-cnes-qa]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download official public source and prepare isolated candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/bho772.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          test "$(df -PB1 "$work" | awk 'NR==2{print $4}')" -gt 4294967296
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip -q install --disable-pip-version-check ijson==3.3.0
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 300 --max-filesize 250000000 'https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/CNES/cnes_estabelecimentos_json.zip' -o "$work/source.zip"
+          "$work/venv/bin/python" - "$work" <<'PY'
+          import sys, pathlib, zipfile, ijson, sqlite3, hashlib, json, re
+          from decimal import Decimal, InvalidOperation
+          from collections import Counter
+          p=pathlib.Path(sys.argv[1])
+          def need(ok, marker):
+              if not ok: raise RuntimeError(marker)
+          def sha(path):
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          aliases={
+              'cnes':('CO_CNES','codigo_cnes'),
+              'unit':('CO_UNIDADE','codigo_estabelecimento_saude'),
+              'municipality':('CO_IBGE','CO_MUNICIPIO','codigo_municipio','codigo_municipio_ibge'),
+              'name':('NO_FANTASIA','nome_fantasia'),
+              'category':('CO_TIPO_UNIDADE','TP_UNIDADE','codigo_tipo_unidade'),
+              'street':('NO_LOGRADOURO','endereco_estabelecimento'),
+              'number':('NU_ENDERECO','numero_estabelecimento'),
+              'district':('NO_BAIRRO','bairro_estabelecimento'),
+              'postcode':('CO_CEP','codigo_cep_estabelecimento'),
+              'lat':('NU_LATITUDE','latitude_estabelecimento_decimo_grau','latitude'),
+              'lon':('NU_LONGITUDE','longitude_estabelecimento_decimo_grau','longitude'),
+              'disabled':('CO_MOTIVO_DESAB','CO_MOTIVO_DESABILITACAO','codigo_motivo_desabilitacao_estabelecimento'),
+          }
+          def raw(value):
+              need(value is None or isinstance(value,(str,int,Decimal)), 'BHO772_NONSCALAR_FIELD')
+              return None if value is None else str(value)
+          def coord(value):
+              if value is None or not value.strip(): return None,'missing'
+              try:
+                  d=Decimal(value.strip())
+                  if not d.is_finite(): return None,'invalid'
+                  return d,'valid'
+              except InvalidOperation: return None,'invalid'
+          def exact_e7(d):
+              return d is not None and d*10000000==(d*10000000).to_integral_value()
+          # Original coordinate strings are authoritative; REAL is never substituted for them.
+          assert not exact_e7(Decimal('-9.123456789'))
+          assert exact_e7(Decimal('-9.1234567'))
+          assert coord('')[0] is None and coord(None)[0] is None
+          db=sqlite3.connect(p/'cnes.sqlite')
+          db.execute('PRAGMA journal_mode=DELETE')
+          db.execute('PRAGMA synchronous=FULL')
+          db.execute('CREATE TABLE places(id INTEGER PRIMARY KEY,cnes TEXT NOT NULL UNIQUE,unit TEXT NOT NULL UNIQUE,municipality TEXT,name TEXT,category TEXT,street TEXT,number TEXT,district TEXT,postcode TEXT,lat_original TEXT,lon_original TEXT,disabled_original TEXT,geometry_state TEXT NOT NULL,requires_more_than_e7 INTEGER NOT NULL)')
+          stats=Counter()
+          src_digest=hashlib.sha256()
+          with zipfile.ZipFile(p/'source.zip') as z:
+              members=[x for x in z.infolist() if not x.is_dir() and x.filename.lower().endswith('.json')]
+              need(len(members)==1 and members[0].file_size<1500000000,'BHO772_ZIP_CONTRACT')
+              member=members[0]
+              with z.open(member) as f:
+                  events=ijson.parse(f)
+                  prefix=None
+                  for key,event,value in events:
+                      if event=='start_array' and (key=='' or '.' not in key):
+                          prefix=(key+'.' if key else '')+'item';break
+                  need(prefix is not None,'BHO772_JSON_ARRAY_REQUIRED')
+              with z.open(member) as f:
+                  rows=ijson.items(f,prefix)
+                  first=next(rows,None)
+                  need(isinstance(first,dict),'BHO772_JSON_ROW_REQUIRED')
+                  mapping={k:next((a for a in aa if a in first),None) for k,aa in aliases.items()}
+                  print('BHO772_SOURCE_FIELDS',json.dumps(sorted(first.keys()),ensure_ascii=True))
+                  print('BHO772_FIELD_MAP',json.dumps(mapping,sort_keys=True))
+                  need(all(mapping.values()),'BHO772_SCHEMA_REVIEW_REQUIRED')
+                  import itertools
+                  pending=[]
+                  for row in itertools.chain([first],rows):
+                      need(isinstance(row,dict) and all(k in row for k in mapping.values()),'BHO772_ROW_SCHEMA_DRIFT')
+                      vals=[raw(row[mapping[k]]) for k in aliases]
+                      cnes,unit,mun,name,cat,street,number,district,postcode,lat,lon,disabled=vals
+                      need(cnes is not None and cnes.strip() and unit is not None and unit.strip(),'BHO772_IDENTITY_REQUIRED')
+                      dlat,ls=coord(lat); dlon,os=coord(lon)
+                      if 'missing' in (ls,os): state='missing'
+                      elif 'invalid' in (ls,os): state='invalid'
+                      elif not(-90<=dlat<=90 and -180<=dlon<=180): state='invalid'
+                      elif -34<=dlat<=6 and -74<=dlon<=-28: state='brazil_bbox_unverified'
+                      else: state='outside_bbox'
+                      more=int(dlat is not None and dlon is not None and not(exact_e7(dlat) and exact_e7(dlon)))
+                      stats[state]+=1;stats['requires_more_than_e7']+=more;stats['rows']+=1
+                      # No coordinate rounding, no null substitution, no interpretation of disabled status.
+                      stored=tuple(vals+[state,more])
+                      src_digest.update((json.dumps(stored,ensure_ascii=True,separators=(',',':'))+'\n').encode())
+                      pending.append(stored)
+                      if len(pending)==4096:
+                          db.executemany('INSERT INTO places(cnes,unit,municipality,name,category,street,number,district,postcode,lat_original,lon_original,disabled_original,geometry_state,requires_more_than_e7) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',pending)
+                          pending.clear()
+                  db.executemany('INSERT INTO places(cnes,unit,municipality,name,category,street,number,district,postcode,lat_original,lon_original,disabled_original,geometry_state,requires_more_than_e7) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',pending)
+          need(stats['rows']>500000,'BHO772_NATIONAL_CARDINALITY')
+          db.execute('CREATE INDEX municipality_category ON places(municipality,category)')
+          db.execute("CREATE VIRTUAL TABLE names USING fts5(name,content='places',content_rowid='id',tokenize='unicode61 remove_diacritics 2')")
+          db.execute("INSERT INTO names(names) VALUES('rebuild')")
+          db.execute("INSERT INTO names(names,rank) VALUES('integrity-check',1)")
+          db.commit()
+          need(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'BHO772_SQLITE_INTEGRITY')
+          out_digest=hashlib.sha256()
+          for row in db.execute('SELECT cnes,unit,municipality,name,category,street,number,district,postcode,lat_original,lon_original,disabled_original,geometry_state,requires_more_than_e7 FROM places ORDER BY id'):
+              out_digest.update((json.dumps(row,ensure_ascii=True,separators=(',',':'))+'\n').encode())
+          need(out_digest.digest()==src_digest.digest(),'BHO772_FIELD_ROUNDTRIP')
+          need(db.execute('SELECT count(*),count(DISTINCT cnes),count(DISTINCT unit) FROM places').fetchone()==(stats['rows'],)*3,'BHO772_IDENTITY_ROUNDTRIP')
+          # Count actual source names only, scoped to the two representations of Petrolina's code.
+          # These are not claims that a facility is active, territorial membership is confirmed, or a point is an entrance.
+          queries={}
+          for q in ('UPA','"unidade de pronto atendimento"','hospital'):
+              queries[q]=dict(db.execute("SELECT geometry_state,count(*) FROM names JOIN places ON places.id=names.rowid WHERE names MATCH ? AND municipality IN ('261110','2611101') GROUP BY geometry_state",(q,)).fetchall())
+          db.close()
+          result={'source_sha256':sha(p/'source.zip'),'source_bytes':(p/'source.zip').stat().st_size,'candidate_sha256':sha(p/'cnes.sqlite'),'candidate_bytes':(p/'cnes.sqlite').stat().st_size,'fields_roundtrip_sha256':src_digest.hexdigest(),'counts':dict(stats),'petrolina_name_matches_by_geometry':queries,'activation':False,'territorial_validation':False,'operational_status_validation':False}
+          print('BHO772_CANDIDATE_MANIFEST',json.dumps(result,sort_keys=True))
+          print('BHO772_REAL_DATA_ROUNDTRIP_OK_NO_ACTIVATION')
+          PY
+      - name: Record isolation boundary
+        run: echo BHO772_NO_DATA_PUBLICATION_NO_VPS_NO_APK
